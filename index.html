@@ -1527,7 +1527,17 @@ line-height: 1.25rem;
       let activeTab = 'tuner'; // 'tuner' | 'metro' | 'keys'
       let sharedCtx = null;
 
+      // An iPhone on silent mutes web audio unless the page says it is playing media.
+      // The mic needs its own type: Safari refuses it under 'playback'. Needs iOS 17 or later.
+      function setAudioType() {
+        if (!navigator.audioSession) return;
+        try {
+          navigator.audioSession.type = micRequest || mediaStream ? 'play-and-record' : 'playback';
+        } catch (e) {}
+      }
+
       function getAudioContext() {
+        setAudioType();
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return null;
         if (!sharedCtx || sharedCtx.state === 'closed') {
@@ -2005,6 +2015,7 @@ line-height: 1.25rem;
           micSource.disconnect();
           micSource = null;
         }
+        if (sharedCtx) setAudioType(); // the mic is off, so back to playing media
         analyser = null;
         tunerBuf = null;
         tunerMode = 'idle';
@@ -2773,9 +2784,20 @@ line-height: 1.25rem;
         keyPointer = e.pointerId;
       });
 
+      // For a tap that is over before its note could be heard
+      function stopKeySoon() {
+        const note = keyNote;
+        if (!holdNote) setTimeout(() => { if (keyNote && keyNote === note) stopKey(); }, 1000);
+      }
+
       ['pointerup', 'pointercancel'].forEach((type) => pianoKeys.addEventListener(type, (e) => {
         keyPressedAt = performance.now();
-        if (!holdNote && e.pointerId === keyPointer) stopKey();
+        const waiting = type === 'pointerup' && keyNote && keyNote.ctx.state !== 'running';
+        // Phones let a page start audio when the finger lifts, not when it lands
+        if (waiting) getAudioContext();
+        if (holdNote || e.pointerId !== keyPointer) return;
+        if (waiting) stopKeySoon();
+        else stopKey();
       }));
 
       const isPressKey = (e) => e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter';
@@ -2798,8 +2820,7 @@ line-height: 1.25rem;
         const btn = keyFrom(e);
         if (!btn || performance.now() - keyPressedAt < 500) return;
         pressKey(Number(btn.dataset.midi));
-        const note = keyNote;
-        if (!holdNote) setTimeout(() => { if (keyNote && keyNote === note) stopKey(); }, 1000);
+        stopKeySoon();
       });
 
       pianoKeys.addEventListener('contextmenu', (e) => e.preventDefault()); // long press
