@@ -459,8 +459,6 @@ cursor: pointer;
 user-select: none;
 }.resize {
 resize: both;
-}.grid-cols-1 {
-grid-template-columns: repeat(1, minmax(0, 1fr));
 }.grid-cols-2 {
 grid-template-columns: repeat(2, minmax(0, 1fr));
 }.grid-cols-4 {
@@ -789,6 +787,8 @@ outline-style: solid;
 box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.ring-emerald-500\/30 {
 --tw-ring-color: rgb(16 185 129 / 0.3);
+}.filter {
+filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
 }.transition {
 transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;
 transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
@@ -854,9 +854,6 @@ height: 4rem;
 }
 .sm\:w-12 {
 width: 3rem;
-}
-.sm\:grid-cols-3 {
-grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .sm\:p-6 {
 padding: 1.5rem;
@@ -1177,7 +1174,7 @@ line-height: 1.25rem;
         </div>
 
         <!-- Settings Grid -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5 pt-5 border-t border-zinc-800/80">
+        <div class="grid grid-cols-2 gap-4 mt-5 pt-5 border-t border-zinc-800/80">
           <!-- Beats per Measure -->
           <div class="space-y-1.5">
             <label for="beatsSelect" class="text-xs font-medium text-zinc-300">Beats / Bar</label>
@@ -1209,6 +1206,16 @@ line-height: 1.25rem;
               <option value="wood" selected>Woodblock</option>
               <option value="click">Crisp Click</option>
               <option value="beep">Synth Beep</option>
+            </select>
+          </div>
+
+          <!-- Start-of-bar Tone -->
+          <div class="space-y-1.5">
+            <label for="barToneSelect" class="text-xs font-medium text-zinc-300">Bar Start Tone</label>
+            <select id="barToneSelect" class="w-full bg-surface-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500/60 cursor-pointer">
+              <option value="bell" selected>Bell</option>
+              <option value="beep">High Beep</option>
+              <option value="off">Off (louder click)</option>
             </select>
           </div>
         </div>
@@ -1332,6 +1339,7 @@ line-height: 1.25rem;
       const beatsSelect = document.getElementById('beatsSelect');
       const subdivSelect = document.getElementById('subdivSelect');
       const voiceSelect = document.getElementById('voiceSelect');
+      const barToneSelect = document.getElementById('barToneSelect');
       const muteBtn = document.getElementById('muteBtn');
       const muteIcon = document.getElementById('muteIcon');
       const volumeSlider = document.getElementById('volumeSlider');
@@ -1346,9 +1354,14 @@ line-height: 1.25rem;
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return null;
         if (!sharedCtx || sharedCtx.state === 'closed') {
-          sharedCtx = new AC();
+          try {
+            sharedCtx = new AC();
+          } catch (e) {
+            sharedCtx = null; // no usable audio output
+            return null;
+          }
         }
-        if (sharedCtx.state === 'suspended') {
+        if (sharedCtx.state !== 'running') {
           sharedCtx.resume().catch(() => {});
         }
         return sharedCtx;
@@ -1924,6 +1937,7 @@ line-height: 1.25rem;
       let beatsPerBar = 4;
       let subdivision = 1; // 1, 2, 3, 4
       let clickVoice = 'wood'; // 'wood' | 'click' | 'beep'
+      let barTone = 'bell'; // 'bell' | 'beep' | 'off'
       let volume = 0.75;
       let muted = false;
       let visualFlash = true;
@@ -1941,6 +1955,8 @@ line-height: 1.25rem;
       try {
         const sb = localStorage.getItem('ps_bpm');
         if (sb) bpm = Math.max(40, Math.min(240, parseInt(sb, 10) || 100));
+        const sbar = localStorage.getItem('ps_bar_tone');
+        if (['bell', 'beep', 'off'].includes(sbar)) barTone = sbar;
         const sbeats = localStorage.getItem('ps_beats');
         if (sbeats) {
           beatsPerBar = Math.max(2, Math.min(7, parseInt(sbeats, 10) || 4));
@@ -1951,6 +1967,7 @@ line-height: 1.25rem;
       bpmSlider.value = bpm;
       bpmDisplay.textContent = String(bpm);
       beatsSelect.value = String(beatsPerBar);
+      barToneSelect.value = barTone;
 
       function getTempoMarking(val) {
         if (val < 60) return 'Largo';
@@ -2014,12 +2031,13 @@ line-height: 1.25rem;
 
       function playClick(time, level) {
         // level: 2 = accent, 1 = normal, 0.5 = subdivision
-        if (muted || !sharedCtx) return;
+        if (muted || silentBeat || !sharedCtx) return;
         const gainVal = volume * (level === 2 ? 1.0 : level === 1 ? 0.65 : 0.3);
         if (gainVal <= 0.001) return;
 
         const osc = sharedCtx.createOscillator();
         const env = sharedCtx.createGain();
+        queuedClicks.push({ osc, start: time, end: time + 0.1 });
 
         if (clickVoice === 'wood') {
           osc.type = 'triangle';
@@ -2058,21 +2076,47 @@ line-height: 1.25rem;
         }
       }
 
-      function scheduleNote(step, time) {
+      // The sound that marks the start of each bar: [pitch, loudness, length] per layer
+      const BAR_TONES = {
+        bell: [[1760, 0.6, 0.45], [4858, 0.3, 0.2]],
+        beep: [[2093, 0.8, 0.12]],
+      };
+
+      function playBarTone(time) {
+        if (muted || silentBeat || !sharedCtx || volume <= 0.001) return;
+        BAR_TONES[barTone].forEach(([freq, level, length]) => {
+          const osc = sharedCtx.createOscillator();
+          const env = sharedCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = freq;
+          env.gain.setValueAtTime(0.0001, time);
+          env.gain.linearRampToValueAtTime(volume * level, time + 0.002);
+          env.gain.exponentialRampToValueAtTime(0.0001, time + length);
+          osc.connect(env);
+          env.connect(sharedCtx.destination);
+          osc.start(time);
+          osc.stop(time + length + 0.01);
+          queuedClicks.push({ osc, start: time, end: time + length + 0.01 });
+        });
+      }
+
+      function scheduleNote(step, time, now) {
         const beatIdx = Math.floor(step / subdivision);
         const subIdx = step % subdivision;
         const beatState = beatStates[beatIdx];
 
         if (subIdx === 0) {
-          if (beatState > 0) playClick(time, beatState);
+          if (beatIdx === 0 && beatState === 2 && barTone !== 'off') playBarTone(time);
+          else if (beatState > 0) playClick(time, beatState);
         } else if (beatState > 0) {
           playClick(time, 0.5);
         }
 
         // Schedule UI highlight synchronized with audio time
-        const delayMs = Math.max(0, (time - sharedCtx.currentTime) * 1000);
+        const run = metroRun;
+        const delayMs = Math.max(0, (time - now) * 1000);
         setTimeout(() => {
-          if (!metroRunning) return;
+          if (!metroRunning || run !== metroRun) return;
           if (subIdx === 0) {
             renderBeatDots(beatIdx);
             if (visualFlash && beatState > 0) {
@@ -2084,32 +2128,117 @@ line-height: 1.25rem;
         }, delayMs);
       }
 
+      // Beats are timed by the audio clock, which is the steadiest one available.
+      // If that clock stops (or there is no audio at all), the beat carries on
+      // silently from the computer's own clock while we try to get sound back.
+      const CLOCK_STUCK_MS = 350;
+      const AUDIO_RETRY_MS = 1500;
+      const AUDIO_RETRIES = 3;
+      // Phones can also move the audio clock in big jumps, and slow timers down while
+      // the screen is off. Queue clicks far enough ahead to cover the gaps seen so far.
+      const MIN_LOOKAHEAD = 0.12; // seconds
+      const MAX_LOOKAHEAD = 1.6;
+      let queuedClicks = []; // sounds handed to the browser but not finished
+      let clockGap = 0; // largest recent jump in the audio clock, fading over time
+      let audioClock = 0; // last audio clock reading, and when it last moved
+      let audioMovedAt = 0;
+      let silentBeat = false; // true while running from the computer's clock
+      let audioRetryAt = 0;
+      let audioRetries = 0;
+      let metroRun = 0;
+
       function advanceStep() {
         const secondsPerBeat = 60.0 / bpm;
         nextNoteTime += secondsPerBeat / subdivision;
         currentStep = (currentStep + 1) % (beatsPerBar * subdivision);
       }
 
+      // Returns the current time on whichever clock is driving the beat
+      function readClock() {
+        const wall = performance.now();
+        const audio = sharedCtx ? sharedCtx.currentTime : audioClock;
+        if (audio !== audioClock) {
+          if (silentBeat) {
+            // Sound is back: move the next beat onto the audio clock
+            nextNoteTime += audio - wall / 1000;
+            silentBeat = false;
+            clockGap = 0;
+            hideError();
+          } else {
+            clockGap = Math.max(audio - audioClock, clockGap * 0.98);
+          }
+          audioClock = audio;
+          audioMovedAt = wall;
+          audioRetries = 0;
+        } else if (!silentBeat && wall - audioMovedAt > CLOCK_STUCK_MS) {
+          nextNoteTime += audioMovedAt / 1000 - audioClock;
+          goSilent(wall);
+        }
+        if (silentBeat && wall >= audioRetryAt) retryAudio(wall);
+        return silentBeat ? wall / 1000 : audio;
+      }
+
+      function goSilent(wall) {
+        silentBeat = true;
+        audioRetryAt = wall + AUDIO_RETRY_MS;
+        silenceQueuedClicks();
+      }
+
+      // Opens a fresh audio output, for example after the speaker was switched
+      function retryAudio(wall) {
+        if (audioRetries >= AUDIO_RETRIES) {
+          audioRetryAt = Infinity;
+          showError('The beat is running without sound because your browser is not playing audio. Check your speaker, then press Stop and Start.');
+          return;
+        }
+        audioRetries++;
+        audioRetryAt = wall + AUDIO_RETRY_MS;
+        if (sharedCtx) sharedCtx.close().catch(() => {});
+        sharedCtx = null;
+        const ctx = getAudioContext();
+        audioClock = ctx ? ctx.currentTime : 0;
+      }
+
       function scheduler() {
-        if (!metroRunning || !sharedCtx) return;
-        const lookahead = 0.12; // seconds
+        if (!metroRunning) return;
+        const now = readClock();
+        const lookahead = document.hidden
+          ? MAX_LOOKAHEAD
+          : Math.min(MAX_LOOKAHEAD, Math.max(MIN_LOOKAHEAD, clockGap * 1.5));
+        queuedClicks = queuedClicks.filter((c) => c.end > now);
         // After a freeze, skip the beats that were missed and rejoin on the grid
-        while (nextNoteTime < sharedCtx.currentTime - 0.03) advanceStep();
-        while (nextNoteTime < sharedCtx.currentTime + lookahead) {
-          scheduleNote(currentStep, nextNoteTime);
+        while (nextNoteTime < now - 0.03) advanceStep();
+        while (nextNoteTime < now + lookahead) {
+          scheduleNote(currentStep, nextNoteTime, now);
           advanceStep();
         }
       }
 
+      function silenceQueuedClicks() {
+        queuedClicks.forEach(({ osc, start }) => {
+          if (start > osc.context.currentTime) {
+            try { osc.stop(); } catch (e) {}
+          }
+        });
+        queuedClicks = [];
+      }
+
       function startMetronome() {
         const ctx = getAudioContext();
-        if (!ctx) {
-          showError('Web Audio API is not supported in this browser.');
-          return;
-        }
+        hideError();
         metroRunning = true;
+        metroRun++;
         currentStep = 0;
-        nextNoteTime = ctx.currentTime + 0.05;
+        clockGap = 0;
+        audioRetries = 0;
+        silentBeat = false;
+        audioClock = ctx ? ctx.currentTime : 0;
+        audioMovedAt = performance.now();
+        nextNoteTime = audioClock + 0.05;
+        if (!ctx) {
+          nextNoteTime = audioMovedAt / 1000 + 0.05;
+          goSilent(audioMovedAt);
+        }
         if (schedulerTimer) clearInterval(schedulerTimer);
         schedulerTimer = setInterval(scheduler, 25);
         scheduler();
@@ -2122,6 +2251,7 @@ line-height: 1.25rem;
 
       function stopMetronome() {
         metroRunning = false;
+        silenceQueuedClicks();
         if (schedulerTimer) {
           clearInterval(schedulerTimer);
           schedulerTimer = null;
@@ -2181,6 +2311,11 @@ line-height: 1.25rem;
         clickVoice = voiceSelect.value;
       });
 
+      barToneSelect.addEventListener('change', () => {
+        barTone = barToneSelect.value;
+        try { localStorage.setItem('ps_bar_tone', barTone); } catch (e) {}
+      });
+
       volumeSlider.addEventListener('input', () => {
         volume = parseFloat(volumeSlider.value);
         volumeValEl.textContent = `${Math.round(volume * 100)}%`;
@@ -2211,6 +2346,9 @@ line-height: 1.25rem;
           else startMetronome();
         }
       });
+
+      // Queue further ahead as soon as the screen goes off
+      document.addEventListener('visibilitychange', scheduler);
 
       window.addEventListener('resize', () => {
         if (activeTab === 'tuner') resizeStrobe();
