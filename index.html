@@ -4,8 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tuner & Metronome — Practice Suite</title>
+  <meta name="theme-color" content="#09090b" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
   <!--
     Everything this page needs is inside this file, so it works without the internet.
+    The files beside it only make it installable: manifest.webmanifest, icons/ and
+    sw.js, which keeps a copy so the web address also opens without the internet.
     Built-in parts: Tailwind CSS 3.4.17 (MIT), Lucide icons 0.460.0 (ISC),
     Inter and JetBrains Mono fonts (SIL Open Font License 1.1).
     Keyboard sounds, shortened, retuned and looped from:
@@ -2893,6 +2899,12 @@ line-height: 1.25rem;
       renderBeatDots(-1);
       resizeStrobe();
     })();
+
+    // Keeps a copy for opening offline. Not available from a downloaded file or in
+    // some previews, where the app works the same without it.
+    try {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    } catch (e) {}
   </script>
 </body>
 </html>
